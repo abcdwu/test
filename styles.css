@@ -98,3 +98,10 @@ a{color:inherit}.brand,.pill{text-decoration:none}.top{gap:16px}.pill{white-spac
 
 @media(pointer:coarse){.option-row{grid-template-columns:minmax(0,1fr) 44px;gap:4px}.exclude-choice{width:44px;min-height:44px}}
 .option-analysis{margin-top:22px;border:1px solid #dce6d9;border-radius:12px;padding:12px 16px;background:#fafcf8}.option-analysis>summary,.analysis-part>summary{cursor:pointer;color:#3b6149;font-size:13px;font-weight:650;padding:9px 0;min-height:40px}.analysis-part{border-top:1px solid #e5eae3}.analysis-part .extracted-content{font-size:14px;margin:8px 0 14px}
+
+/* Pause is opaque, modal, and blocks the entire study surface. */
+.pause-button{min-height:44px;padding:10px 16px;white-space:nowrap}
+.pause-overlay{position:fixed;inset:0;z-index:10000;background:#f4f5f2;display:grid;place-items:center;padding:24px;padding-bottom:max(24px,env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain}
+.pause-card{width:min(100%,460px);text-align:center}.pause-card h2{margin-top:0}
+.quiz-paused{overflow:hidden}.quiz-paused main{visibility:hidden}
+@media(max-width:700px){.exam-clock{flex-wrap:wrap;gap:8px;justify-content:flex-end}.exam-toolbar{gap:8px}.exam-context{gap:8px;flex-wrap:wrap}.pause-card{padding:24px}}

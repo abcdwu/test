@@ -48,14 +48,51 @@ export class QuizTimer {
     this.stoppedAt = null;
   }
 
-  get elapsedMs() { return Math.max(0, (this.stoppedAt ?? this.now()) - this.startedAt); }
+  // Wall-clock anchors keep background throttling/reloads accurate. A backwards
+  // clock change cannot subtract already observed time; a forward change counts.
+  get elapsedMs() {
+    if (this.paused || this.stoppedAt !== null) return this.accumulatedMs || 0;
+    const elapsed = (this.accumulatedMs || 0) + Math.max(0, this.now() - (this.runningSince ?? this.startedAt));
+    this.highWaterMs = Math.max(this.highWaterMs || 0, elapsed);
+    return this.highWaterMs;
+  }
   get expired() { return this.mode === 'countdown' && this.elapsedMs >= this.limitMs; }
   get displaySeconds() {
     return this.mode === 'countdown'
       ? Math.max(0, Math.ceil((this.limitMs - this.elapsedMs) / 1000))
       : Math.floor(this.elapsedMs / 1000);
   }
-  stop() { if (this.stoppedAt === null) this.stoppedAt = this.now(); }
+  pause() {
+    if (this.paused || this.stoppedAt !== null || this.expired) return false;
+    this.accumulatedMs = this.elapsedMs;
+    this.paused = true;
+    return true;
+  }
+  resume() {
+    if (!this.paused || this.stoppedAt !== null) return false;
+    this.runningSince = this.now();
+    this.paused = false;
+    return true;
+  }
+  stop() {
+    if (this.stoppedAt !== null) return;
+    this.accumulatedMs = this.elapsedMs;
+    this.stoppedAt = this.now();
+  }
+  snapshot() {
+    return { mode: this.mode, limitMs: this.limitMs, startedAt: this.startedAt,
+      elapsedMs: this.elapsedMs, savedAt: this.now(), paused: !!this.paused, stoppedAt: this.stoppedAt };
+  }
+  static restore(state, now = () => Date.now()) {
+    if (!state || !['natural', 'countdown'].includes(state.mode)
+      || ![state.limitMs, state.startedAt, state.elapsedMs, state.savedAt].every(Number.isFinite)
+      || state.elapsedMs < 0 || state.limitMs <= 0 || typeof state.paused !== 'boolean'
+      || !(state.stoppedAt === null || Number.isFinite(state.stoppedAt))) throw new Error('Invalid timer snapshot');
+    const timer = new QuizTimer(state.mode, state.limitMs / 108000, now);
+    Object.assign(timer, { startedAt: state.startedAt, paused: state.paused, stoppedAt: state.stoppedAt,
+      accumulatedMs: state.elapsedMs, highWaterMs: state.elapsedMs, runningSince: state.savedAt });
+    return timer;
+  }
 }
 
 export async function loadCatalog(options) {

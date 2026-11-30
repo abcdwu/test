@@ -3,7 +3,7 @@ import { studyTools, mountStudyTools, flushStudyNotes } from './study-ui.js?v=1'
 import {
   SUBJECTS, answerLetter, esc, filterSubject, formatTime, loadBank, loadCatalog, QuizTimer,
   questionSource, reviewQuestion, explanationContent, subjectLabel, subjectOptions, sourcePageUrl,
-} from './common.js?v=11';
+} from './common.js?v=12';
 import { mountSourcePages, unmountSourcePages, warmSourceLibrary } from './pdf-source.js?v=5';
 import { downloadBackup } from './mistake-store.js?v=14';
 import { mistakeStore } from './browser-store.js?v=14';
@@ -24,6 +24,75 @@ const knownQuestions = new Map();
 const historySubjectLoads = new Map();
 let historyObserver = null;
 const backupLink = '<a class="text-link" href="https://abcdwu-mbe-mistakes.fly.dev/">使用备用入口 →</a>';
+
+// An unfinished practice belongs to this tab, not the cloud merge document.
+// Reloads recover it; other devices/tabs keep independent practices.
+const draftKey = `mbe-practice-draft-v1:${practiceSource}`;
+let draftWarning = false;
+function saveDraft() {
+  if (!session || session.submitted) return;
+  try {
+    const { questions, rounds, answers, index, studyMode, flags, excluded, checked } = session;
+    sessionStorage.setItem(draftKey, JSON.stringify({ version: 1, subject, mode, showTimer,
+      questions, rounds, answers, index, studyMode, flags, excluded, checked, timer: session.timer.snapshot() }));
+    draftWarning = false;
+  } catch { draftWarning = true; }
+}
+function clearDraft() { try { sessionStorage.removeItem(draftKey); } catch { /* Optional recovery storage. */ } }
+function restoreDraft() {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
+    if (!draft || draft.version !== 1) return false;
+    const n = draft.questions?.length;
+    if (!n || n > 1803 || !Number.isInteger(draft.index) || draft.index < 0 || draft.index >= n
+      || !['exam', 'tutor'].includes(draft.studyMode)
+      || !draft.questions.every(q => typeof q.id === 'string' && typeof q.stem === 'string' && Array.isArray(q.choices) && q.choices.length === 4)
+      || !['answers', 'flags', 'excluded', 'checked'].every(k => Array.isArray(draft[k]) && draft[k].length === n)
+      || !draft.answers.every(a => a === null || Number.isInteger(a) && a >= 0 && a < 4)
+      || !draft.flags.every(a => typeof a === 'boolean') || !draft.checked.every(a => typeof a === 'boolean')
+      || !draft.excluded.every(a => Array.isArray(a) && a.every(v => Number.isInteger(v) && v >= 0 && v < 4))) return false;
+    const timer = QuizTimer.restore(draft.timer);
+    if (timer.stoppedAt !== null) return false;
+    subject = draft.subject; mode = timer.mode; studyMode = draft.studyMode; showTimer = draft.showTimer !== false;
+    session = { ...draft, timer, submitted: false };
+    render(); ticker = setInterval(updateClock, 250); updateClock();
+    return true;
+  } catch { return false; }
+}
+function pauseQuiz() {
+  if (!active() || !session.timer.pause()) return;
+  showPauseOverlay();
+}
+function showPauseOverlay() {
+  saveDraft(); updateClock();
+  document.getSelection()?.removeAllRanges();
+  const overlay = document.createElement('div');
+  overlay.id = 'pause-overlay'; overlay.className = 'pause-overlay'; overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true'); overlay.setAttribute('aria-labelledby', 'pause-title');
+  overlay.innerHTML = `<section class="card pause-card"><h2 id="pause-title">练习已暂停</h2><p>计时已停止，休息时间不计入答题用时。</p><p class="sub">本标签页刷新可恢复；其他设备独立练习。</p><p class="notice error" ${draftWarning ? '' : 'hidden'}>浏览器无法保存临时进度，请保留本页，刷新可能丢失本次练习。</p><button type="button" class="primary" id="resume-quiz">继续练习</button></section>`;
+  document.body.append(overlay);
+  document.querySelector('main').inert = true;
+  document.body.classList.add('quiz-paused');
+  overlay.querySelector('button').addEventListener('click', () => {
+    if (!session?.timer.resume()) return;
+    overlay.remove(); document.querySelector('main').inert = false;
+    document.body.classList.remove('quiz-paused'); saveDraft(); updateClock();
+    document.getElementById('pause-quiz').focus();
+  });
+  overlay.querySelector('button').focus();
+}
+// Capture guards also reject synthetic events and future keyboard shortcuts.
+for (const type of ['click', 'keydown', 'pointerdown', 'pointerup', 'input', 'change', 'submit', 'touchstart']) {
+  document.addEventListener(type, event => {
+    if (!session?.timer.paused) return;
+    if (event.target.closest?.('#resume-quiz')) {
+      if (type === 'keydown' && event.key === 'Tab') event.preventDefault();
+      return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (type === 'keydown') document.getElementById('resume-quiz')?.focus();
+  }, true);
+}
 
 function cumulativeSummary() {
   if (!storeReady) return '<strong id="cumulative-rate">—</strong><p class="note">正在读取累计统计…</p>';
@@ -162,6 +231,7 @@ function availableQuestions() {
 }
 
 function home() {
+  clearDraft();
   document.body.classList.remove('exam-session');
   reviewing = false;
   startToken++; preparing = false;
@@ -316,7 +386,7 @@ async function start() {
 
 function updateClock() {
   if (!session || session.submitted) return;
-  if (session.timer.expired) { submitQuiz(true); return; }
+  if (!session.timer.paused && session.timer.expired) { submitQuiz(true); return; }
   const clock = document.getElementById('clock');
   if (clock) {
     clock.textContent = formatTime(session.timer.displaySeconds);
@@ -325,7 +395,7 @@ function updateClock() {
 }
 
 function active() {
-  if (!session || session.submitted || session.submitting) return false;
+  if (!session || session.submitted || session.submitting || session.timer.paused) return false;
   if (session.timer.expired) { submitQuiz(true); return false; }
   return true;
 }
@@ -350,6 +420,7 @@ function updateNavigation() {
   const flag = document.getElementById('flag-question'); flag.classList.toggle('flagged', flags[index]); flag.setAttribute('aria-pressed', String(flags[index]));
   flag.innerHTML = `<span aria-hidden="true">⚑</span> ${flags[index] ? '已标记' : '标记本题'}`;
   document.getElementById('check-answer')?.toggleAttribute('disabled', answers[index] === null);
+  saveDraft();
 }
 async function navigate(index) {
   if (!active()) return;
@@ -362,7 +433,7 @@ function render() {
   const { questions, answers, index, timer, checked, excluded } = session;
   const question = questions[index], revealed = session.studyMode === 'tutor' && checked[index];
   app.innerHTML = `<div class="exam-toolbar meta quiz-meta"><div class="exam-context"><button class="link" id="exit">← 退出练习</button><span class="mode-badge">${session.studyMode === 'tutor' ? 'Tutor · 导师模式' : 'Exam · 考试模式'}</span></div>
-      <div class="exam-clock"><button type="button" class="link mobile-navigator" id="toggle-navigator" aria-expanded="false">题号导航</button><span class="timer" role="timer" aria-label="${mode === 'countdown' ? '剩余时间' : '已用时间'}" ${showTimer ? '' : 'hidden'}>${mode === 'countdown' ? '剩余' : '用时'} <strong id="clock">${formatTime(timer.displaySeconds)}</strong></span><button type="button" class="link" id="toggle-timer" aria-pressed="${showTimer}">${showTimer ? '隐藏计时' : '显示计时'}</button><span>${index + 1} / ${questions.length}</span></div></div>
+      <div class="exam-clock"><button type="button" class="link mobile-navigator" id="toggle-navigator" aria-expanded="false">题号导航</button><span class="timer" role="timer" aria-label="${mode === 'countdown' ? '剩余时间' : '已用时间'}" ${showTimer ? '' : 'hidden'}>${mode === 'countdown' ? '剩余' : '用时'} <strong id="clock">${formatTime(timer.displaySeconds)}</strong></span><button type="button" class="secondary pause-button" id="pause-quiz">暂停</button><button type="button" class="link" id="toggle-timer" aria-pressed="${showTimer}">${showTimer ? '隐藏计时' : '显示计时'}</button><span>${index + 1} / ${questions.length}</span></div></div>
     <div class="exam-layout"><div class="exam-main"><div class="exam-question-heading"><div><div class="eyebrow">Question ${String(index + 1).padStart(2, '0')}</div><p class="subject-tag">${esc(subjectLabel(question.subject))}</p></div><button type="button" class="flag-button" id="flag-question" aria-pressed="false"></button></div>
     <section class="card exam-question"><h2 class="sr-only">选择最佳答案</h2><div class="question" data-question-id="${esc(question.id)}">${esc(question.stem)}</div>
       <div class="options">${question.choices.map((choice, number) => {
@@ -374,8 +445,10 @@ function render() {
     ${session.studyMode === 'tutor' ? revealed ? `<section class="card tutor-feedback" role="region" aria-label="本题解析"><div class="feedback-verdict ${answers[index] !== 'ABCD'.indexOf(question.answer) ? 'incorrect' : ''}">${answers[index] === 'ABCD'.indexOf(question.answer) ? '✓ 回答正确' : '✕ 回答错误'}<span>正确答案 ${question.answer}</span></div>${explanationContent(question)}${studyTools(question)}</section>` : '<button type="button" class="primary check-answer" id="check-answer">提交本题并查看解析</button>' : ''}
     <div class="nav exam-nav">${index ? '<button class="secondary" id="previous">上一题</button>' : '<span></span>'}${index < questions.length - 1 ? '<button class="primary" id="next">下一题　→</button>' : '<button class="primary" id="submit">交卷并查看解析</button>'}</div>
     <p class="note" id="answered-count"></p></div>${navigatorMarkup()}</div>`;
+  document.getElementById('pause-quiz').addEventListener('click', pauseQuiz);
   document.getElementById('exit').addEventListener('click', async () => {
-    if (confirm('返回首页将结束本次练习，本次答案不会保存。确定吗？') && await flushStudyNotes(app, questions)) home(); else updateClock();
+    if (!active()) return;
+    if (confirm('返回首页将结束本次练习，本次答案不会保存。确定吗？') && await flushStudyNotes(app, questions) && active()) home(); else updateClock();
   });
   document.getElementById('toggle-timer').addEventListener('click', () => {
     showTimer = !showTimer; app.querySelector('[role="timer"]').hidden = !showTimer;
@@ -414,7 +487,7 @@ function render() {
 }
 
 async function submitQuiz(automatic = false) {
-  if (!session || session.submitted || session.submitting) return;
+  if (!session || session.submitted || session.submitting || session.timer.paused) return;
   automatic = automatic || session.timer.expired;
   const missing = session.answers.filter(answer => answer === null).length;
   if (!automatic && missing && !confirm(`还有 ${missing} 题未作答，将按错误计分并收录到错题本。确定交卷吗？`)) {
@@ -425,6 +498,7 @@ async function submitQuiz(automatic = false) {
   if (!await flushStudyNotes(app, session.questions)) { session.submitting = false; return; }
   automatic = automatic || session.timer.expired;
   session.submitted = true;
+  clearDraft();
   session.timer.stop();
   const elapsed = automatic ? session.timer.limitMs : session.timer.elapsedMs;
   session.attempt = createAttempt(session.questions, session.answers, crypto.randomUUID(), new Date().toISOString(), {
@@ -501,7 +575,9 @@ function results(automatic, saved) {
   window.scrollTo(0, 0);
 }
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) updateClock(); });
+document.addEventListener('visibilitychange', () => { saveDraft(); if (!document.hidden) updateClock(); });
+window.addEventListener('pagehide', saveDraft);
+window.addEventListener('pageshow', () => { if (session) updateClock(); });
 window.addEventListener('beforeunload', event => {
   if (session && !session.submitted) { event.preventDefault(); event.returnValue = ''; }
 });
@@ -517,7 +593,7 @@ async function loadPracticeBank() {
   try {
     if (fromMistakes) await mistakeStore.ready;
     else catalog = await loadCatalog({ refresh: true });
-    home();
+    if (restoreDraft()) { if (session.timer.paused) showPauseOverlay(); } else home();
   } catch (error) {
     app.innerHTML = `<p class="notice error" role="alert">${esc(error.message || '科目清单暂时无法载入，请重试。')}</p><button class="primary" id="retry-bank">重新载入科目清单</button><p>${backupLink}</p>`;
     document.getElementById('retry-bank').addEventListener('click', loadPracticeBank);
