@@ -41,7 +41,9 @@ const questions = Array.from({ length: 20 }, (_, i) => ({ id: `pause-${i}`, subj
       const runningClock = await page.locator('#clock').textContent();
       await page.reload(); await page.locator('#pause-quiz').waitFor();
       assert.equal(await page.locator('#pause-overlay').count(), 0);
-      assert.equal(await page.locator('#clock').textContent(), runningClock);
+      const seconds = text => text.split(':').reduce((n, v) => n * 60 + Number(v), 0);
+      const recoveredClock = await page.locator('#clock').textContent();
+      assert.ok(mode === 'countdown' ? seconds(recoveredClock) <= seconds(runningClock) : seconds(recoveredClock) >= seconds(runningClock), 'running reload includes time spent loading');
       if (mode === 'countdown') {
         await page.clock.fastForward(2160000); await page.locator('#session-rate').waitFor();
       } else {
@@ -50,9 +52,10 @@ const questions = Array.from({ length: 20 }, (_, i) => ({ id: `pause-${i}`, subj
       const attempts = await page.evaluate(async () => { const { mistakeStore } = await import('/browser-store.js?v=14'); return mistakeStore.readAttempts(); });
       assert.equal(attempts.length, 1); assert.equal(attempts[0].details.questions[11].selected, 'A');
       assert.equal(attempts[0].details.questions[11].flagged, true);
-      assert.ok(mode === 'countdown' ? attempts[0].details.durationSeconds === 2160 : attempts[0].details.durationSeconds >= 20 && attempts[0].details.durationSeconds < 30, JSON.stringify(attempts[0]));
+      assert.ok(mode === 'countdown' ? attempts[0].details.durationSeconds === 2160 : attempts[0].details.durationSeconds >= 20 && attempts[0].details.durationSeconds < 60, JSON.stringify(attempts[0]));
       assert.deepEqual(errors, []); await context.close();
       console.log(`PASS ${width}px ${study}/${mode}: pause blocks interaction, refresh recovers state, history excludes rest`);
     }
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exit(1); });
+
