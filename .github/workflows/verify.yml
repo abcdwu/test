@@ -26,7 +26,7 @@ jobs:
           docker run --rm mbe-api-check node --input-type=module -e "await import('./server/api.js'); console.log('API modules load successfully')"
 
   browser-pause:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
